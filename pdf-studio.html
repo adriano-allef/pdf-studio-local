@@ -38,6 +38,24 @@
       z-index: 10;
     }
     .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .range-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    input[type="text"] {
+      background: #121214;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 12px;
+      border-radius: 6px;
+      font-size: 14px;
+      width: 170px;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--primary); }
+    input[type="text"]:disabled { opacity: 0.5; cursor: not-allowed; }
+
     button, .file-btn {
       background: var(--primary);
       color: #fff;
@@ -52,7 +70,6 @@
     button:hover, .file-btn:hover { background: var(--primary-hover); }
     button.secondary { background: #29292e; border: 1px solid var(--border); }
     button.secondary:hover { background: #323238; }
-    button.danger { background: var(--danger); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     input[type="file"] { display: none; }
 
@@ -146,11 +163,16 @@
       <button class="secondary" id="btn-clear" disabled>Limpar Tudo</button>
     </div>
 
+    <div class="range-group">
+      <input type="text" id="range-input" placeholder="Ex: 1-5, 8, 10-12" disabled>
+      <button class="secondary" id="btn-apply-range" disabled>Aplicar</button>
+    </div>
+
     <div class="status" id="status-text">Nenhum arquivo carregado.</div>
 
     <div class="actions">
-      <button class="secondary" id="btn-export-selected" disabled>Extrair Selecionadas (Separar)</button>
-      <button id="btn-export-all" disabled>Baixar PDF Completo (Na Ordem Atual)</button>
+      <button class="secondary" id="btn-export-selected" disabled>Extrair Selecionadas</button>
+      <button id="btn-export-all" disabled>Baixar PDF Completo</button>
     </div>
   </div>
 
@@ -163,7 +185,6 @@
   <script>
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-    // Armazena os documentos originais carregados pelo pdf-lib na memória
     const sourceDocs = new Map();
     let docCounter = 0;
 
@@ -175,8 +196,9 @@
     const btnExportSelected = document.getElementById('btn-export-selected');
     const btnSelectAll = document.getElementById('btn-select-all');
     const btnClear = document.getElementById('btn-clear');
+    const rangeInput = document.getElementById('range-input');
+    const btnApplyRange = document.getElementById('btn-apply-range');
 
-    // Inicializa o Drag-and-Drop na grade
     new Sortable(pagesGrid, {
       animation: 150,
       onEnd: updateUIState
@@ -192,12 +214,9 @@
         const rawBuffer = await file.arrayBuffer();
         const docId = `doc_${++docCounter}`;
 
-        // 1. Carrega na árvore do pdf-lib (mantém bytes originais intactos)
         const pdfLibDoc = await PDFLib.PDFDocument.load(rawBuffer);
         sourceDocs.set(docId, { name: file.name, pdfLibDoc });
 
-        // 2. Passa uma CÓPIA (.slice(0)) para o PDF.js gerar as miniaturas
-        // Isso evita que o Web Worker do PDF.js destaque (detach) o ArrayBuffer original
         const pdfJsDoc = await pdfjsLib.getDocument({ data: rawBuffer.slice(0) }).promise;
 
         for (let pageNum = 1; pageNum <= pdfJsDoc.numPages; pageNum++) {
@@ -216,7 +235,7 @@
       const card = document.createElement('div');
       card.className = 'page-card';
       card.dataset.docId = docId;
-      card.dataset.pageIndex = pageNum - 1; // 0-based para o pdf-lib
+      card.dataset.pageIndex = pageNum - 1;
 
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
@@ -255,15 +274,70 @@
     function updateUIState() {
       const cards = Array.from(pagesGrid.querySelectorAll('.page-card'));
       const selectedCards = cards.filter(c => c.querySelector('.select-check').checked);
+      const hasCards = cards.length > 0;
 
-      emptyState.style.display = cards.length ? 'none' : 'block';
-      btnExportAll.disabled = cards.length === 0;
-      btnSelectAll.disabled = cards.length === 0;
-      btnClear.disabled = cards.length === 0;
+      emptyState.style.display = hasCards ? 'none' : 'block';
+      btnExportAll.disabled = !hasCards;
+      btnSelectAll.disabled = !hasCards;
+      btnClear.disabled = !hasCards;
+      rangeInput.disabled = !hasCards;
+      btnApplyRange.disabled = !hasCards;
       btnExportSelected.disabled = selectedCards.length === 0;
 
       statusText.textContent = `${cards.length} página(s) na mesa | ${selectedCards.length} selecionada(s)`;
     }
+
+    // Interpreta intervalos como "1-5, 8, 10-12" (suporta também invertido, ex: "5-1")
+    function parsePageRanges(input, maxPages) {
+      const indices = new Set();
+      const parts = input.split(',');
+
+      for (const part of parts) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+
+        if (trimmed.includes('-')) {
+          const [startStr, endStr] = trimmed.split('-');
+          const start = parseInt(startStr, 10);
+          const end = parseInt(endStr, 10);
+
+          if (!isNaN(start) && !isNaN(end)) {
+            const min = Math.max(1, Math.min(start, end));
+            const max = Math.min(maxPages, Math.max(start, end));
+            for (let i = min; i <= max; i++) {
+              indices.add(i - 1); // Converte para índice 0-based
+            }
+          }
+        } else {
+          const page = parseInt(trimmed, 10);
+          if (!isNaN(page) && page >= 1 && page <= maxPages) {
+            indices.add(page - 1);
+          }
+        }
+      }
+
+      return indices;
+    }
+
+    function applyRangeSelection() {
+      const cards = Array.from(pagesGrid.querySelectorAll('.page-card'));
+      if (!cards.length) return;
+
+      const selectedIndices = parsePageRanges(rangeInput.value, cards.length);
+
+      cards.forEach((card, index) => {
+        const isSelected = selectedIndices.has(index);
+        card.querySelector('.select-check').checked = isSelected;
+        card.classList.toggle('selected', isSelected);
+      });
+
+      updateUIState();
+    }
+
+    btnApplyRange.addEventListener('click', applyRangeSelection);
+    rangeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') applyRangeSelection();
+    });
 
     btnSelectAll.addEventListener('click', () => {
       const checkboxes = Array.from(pagesGrid.querySelectorAll('.select-check'));
@@ -278,6 +352,7 @@
     btnClear.addEventListener('click', () => {
       pagesGrid.innerHTML = '';
       sourceDocs.clear();
+      rangeInput.value = '';
       updateUIState();
     });
 
@@ -287,7 +362,6 @@
 
       const outPdf = await PDFLib.PDFDocument.create();
 
-      // Copia cada página diretamente do documento original na ordem visual do DOM
       for (const card of cardsToExport) {
         const docId = card.dataset.docId;
         const pageIndex = parseInt(card.dataset.pageIndex, 10);
