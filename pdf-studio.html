@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF Studio Local (Lossless)</title>
+  <!-- Bibliotecas via CDN -->
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.2/Sortable.min.js"></script>
+  <style>
+    :root {
+      --bg: #121214;
+      --surface: #202024;
+      --border: #323238;
+      --primary: #8257e5;
+      --primary-hover: #996dff;
+      --danger: #e83f5b;
+      --text: #e1e1e6;
+      --muted: #a8a8b3;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 24px; }
+    
+    .toolbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 16px;
+      border-radius: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 24px;
+      position: sticky;
+      top: 12px;
+      z-index: 10;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, .file-btn {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 6px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+      transition: background 0.2s;
+    }
+    button:hover, .file-btn:hover { background: var(--primary-hover); }
+    button.secondary { background: #29292e; border: 1px solid var(--border); }
+    button.secondary:hover { background: #323238; }
+    button.danger { background: var(--danger); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input[type="file"] { display: none; }
+
+    .status { font-size: 13px; color: var(--muted); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 16px;
+    }
+    .page-card {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+      cursor: grab;
+      user-select: none;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .page-card:active { cursor: grabbing; }
+    .page-card.selected { border-color: var(--primary); background: #28203e; }
+    .page-card canvas {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+      background: #fff;
+      margin-bottom: 8px;
+    }
+    .card-footer {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .doc-badge {
+      max-width: 110px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: inline-block;
+    }
+    .remove-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      background: rgba(232, 63, 91, 0.9);
+      color: white;
+      border: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .select-check {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      width: 18px;
+      height: 18px;
+      cursor: pointer;
+      accent-color: var(--primary);
+    }
+    .empty-state {
+      text-align: center;
+      padding: 60px 20px;
+      border: 2px dashed var(--border);
+      border-radius: 8px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+
+  <div class="toolbar">
+    <div class="actions">
+      <label class="file-btn">
+        + Adicionar PDF(s)
+        <input type="file" id="pdf-input" accept="application/pdf" multiple>
+      </label>
+      <button class="secondary" id="btn-select-all" disabled>Selecionar Todas</button>
+      <button class="secondary" id="btn-clear" disabled>Limpar Tudo</button>
+    </div>
+
+    <div class="status" id="status-text">Nenhum arquivo carregado.</div>
+
+    <div class="actions">
+      <button class="secondary" id="btn-export-selected" disabled>Extrair Selecionadas (Separar)</button>
+      <button id="btn-export-all" disabled>Baixar PDF Completo (Na Ordem Atual)</button>
+    </div>
+  </div>
+
+  <div id="empty-state" class="empty-state">
+    Adicione um ou mais arquivos PDF para juntar, arrastar páginas ou extrair trechos sem perda de qualidade.
+  </div>
+
+  <div id="pages-grid" class="grid"></div>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    // Armazena os documentos originais carregados pelo pdf-lib na memória
+    const sourceDocs = new Map();
+    let docCounter = 0;
+
+    const pdfInput = document.getElementById('pdf-input');
+    const pagesGrid = document.getElementById('pages-grid');
+    const emptyState = document.getElementById('empty-state');
+    const statusText = document.getElementById('status-text');
+    const btnExportAll = document.getElementById('btn-export-all');
+    const btnExportSelected = document.getElementById('btn-export-selected');
+    const btnSelectAll = document.getElementById('btn-select-all');
+    const btnClear = document.getElementById('btn-clear');
+
+    // Inicializa o Drag-and-Drop na grade
+    new Sortable(pagesGrid, {
+      animation: 150,
+      onEnd: updateUIState
+    });
+
+    pdfInput.addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files);
+      if (!files.length) return;
+
+      statusText.textContent = 'Processando páginas...';
+
+      for (const file of files) {
+        const rawBuffer = await file.arrayBuffer();
+        const docId = `doc_${++docCounter}`;
+
+        // 1. Carrega na árvore do pdf-lib (mantém bytes originais intactos)
+        const pdfLibDoc = await PDFLib.PDFDocument.load(rawBuffer);
+        sourceDocs.set(docId, { name: file.name, pdfLibDoc });
+
+        // 2. Passa uma CÓPIA (.slice(0)) para o PDF.js gerar as miniaturas
+        // Isso evita que o Web Worker do PDF.js destaque (detach) o ArrayBuffer original
+        const pdfJsDoc = await pdfjsLib.getDocument({ data: rawBuffer.slice(0) }).promise;
+
+        for (let pageNum = 1; pageNum <= pdfJsDoc.numPages; pageNum++) {
+          await renderPageThumbnail(pdfJsDoc, pageNum, docId, file.name);
+        }
+      }
+
+      pdfInput.value = '';
+      updateUIState();
+    });
+
+    async function renderPageThumbnail(pdfJsDoc, pageNum, docId, fileName) {
+      const page = await pdfJsDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 0.35 });
+
+      const card = document.createElement('div');
+      card.className = 'page-card';
+      card.dataset.docId = docId;
+      card.dataset.pageIndex = pageNum - 1; // 0-based para o pdf-lib
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'select-check';
+      checkbox.addEventListener('change', () => {
+        card.classList.toggle('selected', checkbox.checked);
+        updateUIState();
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'remove-btn';
+      removeBtn.textContent = '✕';
+      removeBtn.title = 'Remover página';
+      removeBtn.addEventListener('click', () => {
+        card.remove();
+        updateUIState();
+      });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      const footer = document.createElement('div');
+      footer.className = 'card-footer';
+      footer.innerHTML = `
+        <span class="doc-badge" title="${fileName}">${fileName}</span>
+        <strong>Pág. ${pageNum}</strong>
+      `;
+
+      card.append(checkbox, removeBtn, canvas, footer);
+      pagesGrid.appendChild(card);
+    }
+
+    function updateUIState() {
+      const cards = Array.from(pagesGrid.querySelectorAll('.page-card'));
+      const selectedCards = cards.filter(c => c.querySelector('.select-check').checked);
+
+      emptyState.style.display = cards.length ? 'none' : 'block';
+      btnExportAll.disabled = cards.length === 0;
+      btnSelectAll.disabled = cards.length === 0;
+      btnClear.disabled = cards.length === 0;
+      btnExportSelected.disabled = selectedCards.length === 0;
+
+      statusText.textContent = `${cards.length} página(s) na mesa | ${selectedCards.length} selecionada(s)`;
+    }
+
+    btnSelectAll.addEventListener('click', () => {
+      const checkboxes = Array.from(pagesGrid.querySelectorAll('.select-check'));
+      const allChecked = checkboxes.every(cb => cb.checked);
+      checkboxes.forEach(cb => {
+        cb.checked = !allChecked;
+        cb.closest('.page-card').classList.toggle('selected', !allChecked);
+      });
+      updateUIState();
+    });
+
+    btnClear.addEventListener('click', () => {
+      pagesGrid.innerHTML = '';
+      sourceDocs.clear();
+      updateUIState();
+    });
+
+    async function buildAndDownloadPdf(cardsToExport, outputName) {
+      if (!cardsToExport.length) return;
+      statusText.textContent = 'Montando PDF sem perda de qualidade...';
+
+      const outPdf = await PDFLib.PDFDocument.create();
+
+      // Copia cada página diretamente do documento original na ordem visual do DOM
+      for (const card of cardsToExport) {
+        const docId = card.dataset.docId;
+        const pageIndex = parseInt(card.dataset.pageIndex, 10);
+        const source = sourceDocs.get(docId).pdfLibDoc;
+
+        const [copiedPage] = await outPdf.copyPages(source, [pageIndex]);
+        outPdf.addPage(copiedPage);
+      }
+
+      const pdfBytes = await outPdf.save();
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = outputName;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      updateUIState();
+    }
+
+    btnExportAll.addEventListener('click', () => {
+      const allCards = Array.from(pagesGrid.querySelectorAll('.page-card'));
+      buildAndDownloadPdf(allCards, 'pdf_organizado.pdf');
+    });
+
+    btnExportSelected.addEventListener('click', () => {
+      const selectedCards = Array.from(pagesGrid.querySelectorAll('.page-card'))
+        .filter(c => c.querySelector('.select-check').checked);
+      buildAndDownloadPdf(selectedCards, 'pdf_extraido.pdf');
+    });
+  </script>
+</body>
+</html>
